@@ -1,4 +1,5 @@
 import os
+from tempfile import NamedTemporaryFile
 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"  # Disable GPU
 
 # Dl imports
@@ -32,8 +33,8 @@ app = Flask(__name__)
 CORS(app)
 
 # Deep Learning
-
-loaded_model = tf.keras.models.load_model(r"C:\Users\laxmi\OneDrive\Desktop\medical_img_cap\Medical-Report-Generator\server\accumodelpp84.h5")
+print("hello first")
+loaded_model = tf.keras.models.load_model(r'C:\Users\ASHMITH\Desktop\chest-x ray\Medical-Report-Generator\server\accumodelpp84.h5')
 
 def preprocess_image(image_path):
     original_img = tf.keras.preprocessing.image.load_img(image_path)
@@ -51,43 +52,37 @@ def predict_image(image_path, model):
 
 
 # Define a route to handle image uploads and predictions
-@app.route("/predictdl", methods=["POST","GET"])
+@app.route("/predictdl", methods=["POST"])
 def predict():
-    # Check if a file was uploaded
     if 'file' not in request.files:
         return jsonify({'error': 'No file part'})
     
     file = request.files['file']
-    
-    # If no file is selected
     if file.filename == '':
         return jsonify({'error': 'No selected file'})
     
-    # If file exists and is allowed extension
-    if file:
-        # Save the file to a temporary location
-        temp_path = "/tmp/uploaded_image.png"
-        file.save(temp_path)
-        
-        # Make prediction
-        prediction, probabilities = predict_image(temp_path, loaded_model)
-        
-        # Return prediction result
-        return jsonify({
-            'prediction': prediction,
-            'probabilities': probabilities.tolist()
-        })
+    # Save to a temporary file
+    with NamedTemporaryFile(delete=False, suffix=".png") as tmp:
+        file.save(tmp.name)
+        temp_path = tmp.name
+    
+    prediction, probabilities = predict_image(temp_path, loaded_model)
+    
+    return jsonify({
+        'prediction': prediction,
+        'probabilities': probabilities.tolist()
+    })
 
 #LLM
 
-model = load_model(r'C:\Users\laxmi\OneDrive\Desktop\medical_img_cap\Medical-Report-Generator\server\indianamodel.keras')
+model = load_model(r'C:\Users\ASHMITH\Desktop\chest-x ray\Medical-Report-Generator\server\indianamodel.keras')
 
 
 # Load necessary pre-processing objects (wordtoix, ixtoword, max_length)
-with open(r'C:\Users\laxmi\OneDrive\Desktop\medical_img_cap\Medical-Report-Generator\server\wordtoix.json', 'r') as f:
+with open(r'C:\Users\ASHMITH\Desktop\chest-x ray\Medical-Report-Generator\server\wordtoix.json', 'r') as f:
     ixtoword = json.load(f)
 
-with open(r'C:\Users\laxmi\OneDrive\Desktop\medical_img_cap\Medical-Report-Generator\server\wordtoix1.json', 'r') as f:
+with open(r'C:\Users\ASHMITH\Desktop\chest-x ray\Medical-Report-Generator\server\wordtoix1.json', 'r') as f:
     wordtoix = json.load(f)
 
 # ixtoword = {int(k): v for k, v in ixtoword.items()}
@@ -116,30 +111,52 @@ def encode(image):
     vec = np.reshape(vec, (vec.shape[1])) 
     return vec 
 
-@app.route('/predictllm', methods=['POST',"GET"])
+ixtoword = {v: k for k, v in wordtoix.items()}
+
+@app.route('/predictllm', methods=['POST'])
 def predictllm():
     try:
+        # 1️⃣ Check uploaded file
+        if 'file' not in request.files:
+            return jsonify({'error': 'No file part'})
         file = request.files['file']
-        img = Image.open(file)
-        pic = encode(img).reshape(1,2048)
-        start = 'startseq'
-        for i in range(max_length):
-            seq = [wordtoix[word] for word in start.split() if word in wordtoix]
-            seq = pad_sequences([seq], maxlen=max_length)
-            yhat = model.predict([pic, seq])
-            yhat = np.argmax(yhat, axis=-1)
-            word = ixtoword[yhat[0]]
-            start += ' ' + word
-            if word == 'endseq':
-                break
-        final = start.split()
-        final = final[1:-1]
-        final = ' '.join(final)
-        print('===========================================')
-        print(final)
-        print('===========================================')
+        if file.filename == '':
+            return jsonify({'error': 'No selected file'})
 
-        return jsonify({'caption': final})
+        # 2️⃣ Save to temporary file
+        with NamedTemporaryFile(delete=False, suffix=".png") as tmp:
+            file.save(tmp.name)
+            temp_path = tmp.name
+
+        # 3️⃣ Open and process image
+        img = Image.open(temp_path).convert('RGB')
+        vec = encode(img)  # your image encoder function
+        pic = vec.reshape(1, vec.shape[0])
+
+        # 4️⃣ Generate caption
+        start = ['startseq']
+        for _ in range(max_length):
+            # Convert words to sequence indices
+            seq = [wordtoix[word] for word in start if word in wordtoix]
+            seq = pad_sequences([seq], maxlen=max_length)
+            
+            # Predict next word
+            yhat = model.predict([pic, seq], verbose=0)
+            yhat_index = np.argmax(yhat[0])  # numeric index
+            word = ixtoword.get(yhat_index, '')
+
+            print(f"Predicted index: {yhat_index} -> word: {word}")
+
+            if word == '' or word == 'endseq':
+                break
+            start.append(word)
+
+        # Remove 'startseq' and build final caption
+        final_caption = ' '.join(start[1:])
+        print("Generated caption:", final_caption)
+
+        return jsonify({'caption': final_caption})
+
     except Exception as e:
         return jsonify({'error': str(e)})
 
